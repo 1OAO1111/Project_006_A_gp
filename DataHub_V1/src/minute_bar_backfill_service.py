@@ -79,11 +79,11 @@ def execute_minute_bar_backfill(
     Execute minute bar backfill tasks with breakpoint resume support.
 
     Rules:
-    - Succeeded tasks are skipped by default.
-    - Failed tasks are retried on next run.
-    - force=True re-executes succeeded tasks.
-    - dry_run=True only shows planned tasks.
-    - Each task retries up to max_attempts times.
+    - Succeeded tasks are skipped by default
+    - Failed tasks are retried on next run
+    - force=True re-executes succeeded tasks
+    - dry_run=True only shows plan without modifying state
+    - Each task retries up to max_attempts times
     """
     task_list = tuple(tasks)
     if max_attempts < 1:
@@ -106,8 +106,11 @@ def execute_minute_bar_backfill(
         if dry_run:
             planned_tasks += 1
             results.append(MinuteBarTaskExecutionResult(
-                task=task, status="planned",
-                attempts_this_run=0, row_count=0, error=None,
+                task=task,
+                status="planned",
+                attempts_this_run=0,
+                row_count=0,
+                error=None,
             ))
             continue
 
@@ -115,11 +118,14 @@ def execute_minute_bar_backfill(
 
         if existing_status == "succeeded" and not force:
             skipped_completed_tasks += 1
-            record = job_store.get_task_record(task.task_id) or {}
-            row_count = int(record.get("row_count", 0))
+            existing_record = job_store.get_task_record(task.task_id) or {}
+            row_count = int(existing_record.get("row_count", 0))
             results.append(MinuteBarTaskExecutionResult(
-                task=task, status="skipped_completed",
-                attempts_this_run=0, row_count=row_count, error=None,
+                task=task,
+                status="skipped_completed",
+                attempts_this_run=0,
+                row_count=row_count,
+                error=None,
             ))
             continue
 
@@ -140,17 +146,27 @@ def execute_minute_bar_backfill(
                     start=task.start,
                     end=task.end,
                     source=task.source,
-                    adjust=None if task.adjust == "none" else task.adjust,
+                    adjust=(
+                        None
+                        if task.adjust == "none"
+                        else task.adjust
+                    ),
                 )
                 task_row_count = _extract_row_count(update_result)
-                job_store.mark_succeeded(task, row_count=task_row_count)
+                job_store.mark_succeeded(
+                    task,
+                    row_count=task_row_count,
+                )
                 task_succeeded = True
                 final_error = None
                 break
 
             except Exception as exc:
                 final_error = f"{type(exc).__name__}: {exc}"
-                job_store.mark_failed(task, error=final_error)
+                job_store.mark_failed(
+                    task,
+                    error=final_error,
+                )
                 if attempt_index < max_attempts:
                     delay = retry_backoff_seconds * attempt_index
                     if delay > 0:
@@ -160,16 +176,20 @@ def execute_minute_bar_backfill(
             succeeded_tasks += 1
             fetched_rows += task_row_count
             results.append(MinuteBarTaskExecutionResult(
-                task=task, status="succeeded",
+                task=task,
+                status="succeeded",
                 attempts_this_run=attempts_this_run,
-                row_count=task_row_count, error=None,
+                row_count=task_row_count,
+                error=None,
             ))
         else:
             failed_tasks += 1
             results.append(MinuteBarTaskExecutionResult(
-                task=task, status="failed",
+                task=task,
+                status="failed",
                 attempts_this_run=attempts_this_run,
-                row_count=0, error=final_error,
+                row_count=0,
+                error=final_error,
             ))
             if not continue_on_error:
                 raise RuntimeError(

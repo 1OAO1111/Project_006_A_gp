@@ -28,15 +28,15 @@ class MinuteBarJobStore:
     """
     Persistent job state storage for minute bar backfill.
 
-    Each job is stored as a JSON file:
+    Each job saved as a JSON file:
         minute_bar_jobs/<job_id>.json
 
-    Features:
-    - Atomic writes via temp file + os.replace
-    - Lock file to prevent concurrent writes
+    Supports:
+    - Atomic writes
+    - Lock file
     - Resume from checkpoint (skip succeeded tasks)
     - Failure reason recording
-    - Attempt count tracking
+    - Cumulative attempt count tracking
     """
 
     def __init__(
@@ -117,24 +117,33 @@ class MinuteBarJobStore:
             return self._empty_state()
         state = json.loads(content)
         if state.get("job_id") != self.job_id:
-            raise ValueError("Job state file contains a different job_id")
+            raise ValueError(
+                "Job state file contains a different job_id"
+            )
         if not isinstance(state.get("tasks"), dict):
-            raise ValueError("Invalid job-state tasks field")
+            raise ValueError(
+                "Invalid job-state tasks field"
+            )
         return state
 
     def _save_unlocked(self, state: dict[str, object]) -> None:
         state["updated_at_utc"] = self._utc_now()
-        temp = self.state_file.with_name(
+        temporary_file = self.state_file.with_name(
             f".{self.state_file.name}.{uuid.uuid4().hex}.tmp"
         )
-        temp.write_text(
-            json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True),
+        temporary_file.write_text(
+            json.dumps(
+                state,
+                ensure_ascii=False,
+                indent=2,
+                sort_keys=True,
+            ),
             encoding="utf-8",
         )
-        os.replace(temp, self.state_file)
+        os.replace(temporary_file, self.state_file)
 
     def load(self) -> dict[str, object]:
-        """Get a copy of the current job state (no write lock needed)."""
+        """Get a copy of the current job state."""
         return deepcopy(self._load_unlocked())
 
     def get_task_record(self, task_id: str) -> dict[str, object] | None:
@@ -170,14 +179,20 @@ class MinuteBarJobStore:
             tasks[task.task_id] = record
         return record
 
-    def register_tasks(self, tasks: tuple[MinuteBarBackfillTask, ...]) -> None:
+    def register_tasks(
+        self,
+        tasks: tuple[MinuteBarBackfillTask, ...],
+    ) -> None:
         with self._lock():
             state = self._load_unlocked()
             for task in tasks:
                 self._ensure_task_record(state, task)
             self._save_unlocked(state)
 
-    def mark_running(self, task: MinuteBarBackfillTask) -> dict[str, object]:
+    def mark_running(
+        self,
+        task: MinuteBarBackfillTask,
+    ) -> dict[str, object]:
         with self._lock():
             state = self._load_unlocked()
             record = self._ensure_task_record(state, task)
@@ -235,7 +250,10 @@ class MinuteBarJobStore:
             self._save_unlocked(state)
             return deepcopy(record)
 
-    def reset_task(self, task: MinuteBarBackfillTask) -> None:
+    def reset_task(
+        self,
+        task: MinuteBarBackfillTask,
+    ) -> None:
         with self._lock():
             state = self._load_unlocked()
             record = self._ensure_task_record(state, task)

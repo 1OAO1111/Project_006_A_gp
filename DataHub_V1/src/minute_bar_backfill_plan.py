@@ -70,7 +70,8 @@ def make_backfill_task_id(
         _normalize_source(source),
         canonical_adjust(adjust),
     ])
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return digest[:24]
 
 
 def make_backfill_job_id(
@@ -111,10 +112,12 @@ def build_minute_bar_backfill_plan(
     """
     Generate minute bar backfill tasks by symbol and trading day.
 
-    - Skips non-trading days automatically.
-    - Aligns start/end to actual bar end times.
-    - Mid-day break does not create separate intervals.
-    - Same parameters produce stable task IDs.
+    Each stock/day produces at most one task with these properties:
+    - Automatically skips non-trading days
+    - Automatically skips ranges with no valid K-line time slots
+    - Start and end aligned to actual bar end times
+    - Mid-day break does not create separate intervals
+    - Same parameters produce stable task IDs
     """
     normalized_frequency = normalize_freq(frequency)
     if not is_minute_frequency(normalized_frequency):
@@ -130,6 +133,7 @@ def build_minute_bar_backfill_plan(
     normalized_source = _normalize_source(source)
     normalized_adjust = canonical_adjust(adjust)
 
+    # Deduplicate symbols while preserving order
     normalized_symbols: list[str] = []
     seen_symbols: set[str] = set()
     for symbol in symbols:
@@ -161,15 +165,21 @@ def build_minute_bar_backfill_plan(
 
             for symbol in normalized_symbols:
                 task_id = make_backfill_task_id(
-                    symbol=symbol, frequency=normalized_frequency,
-                    start=task_start, end=task_end,
-                    source=normalized_source, adjust=normalized_adjust,
+                    symbol=symbol,
+                    frequency=normalized_frequency,
+                    start=task_start,
+                    end=task_end,
+                    source=normalized_source,
+                    adjust=normalized_adjust,
                 )
                 tasks.append(MinuteBarBackfillTask(
-                    task_id=task_id, symbol=symbol,
+                    task_id=task_id,
+                    symbol=symbol,
                     frequency=normalized_frequency,
-                    start=task_start, end=task_end,
-                    source=normalized_source, adjust=normalized_adjust,
+                    start=task_start,
+                    end=task_end,
+                    source=normalized_source,
+                    adjust=normalized_adjust,
                 ))
 
         current_day += timedelta(days=1)
