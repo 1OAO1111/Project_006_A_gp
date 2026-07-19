@@ -8,6 +8,10 @@ from pathlib import Path
 import pandas as pd
 
 from src.minute_bar_session import is_minute_frequency
+from pathlib import Path
+from src.minute_bar_storage import MinuteBarParquetStore
+from src.minute_bar_incremental import make_minute_bar_cache_key
+from src.minute_bar_repair_service import repair_minute_bar_partition
 from src.minute_bar_update_service import (
     MinuteBarUpdateResult,
     update_minute_bar_cache,
@@ -119,6 +123,10 @@ class DataHub:
 
         self._bar_provider_router = bar_provider_router
         self._bar_provider_router_enabled = bool(enable_bar_provider_router)
+        # Minute bar persistence store (separate from daily bar storage)
+        self.minute_bar_store = MinuteBarParquetStore(
+            Path(getattr(self.storage, "processed_dir", Path.cwd())) / "minute_bars"
+        )
 
         if self._bar_provider_router_enabled and self._bar_provider_router is None:
             raise BarProviderRouterNotConfiguredError()
@@ -1479,6 +1487,33 @@ class DataHub:
         if frame.empty:
             return
         self.storage.save_bars(frame)
+
+
+    def repair_minute_bars(
+        self,
+        *,
+        symbol,
+        frequency,
+        start,
+        end,
+        source="akshare",
+        adjust=None,
+    ):
+        """Repair a minute bar partition by detecting gaps and refetching."""
+        key = make_minute_bar_cache_key(
+            symbol=symbol,
+            frequency=frequency,
+            source=source,
+            adjust=adjust,
+        )
+        return repair_minute_bar_partition(
+            store=self.minute_bar_store,
+            key=key,
+            start=start,
+            end=end,
+            fetch_remote=self._fetch_minute_bars_from_router,
+            is_trade_day=self._is_trade_day,
+        )
 
     def close_bar_provider_router(self) -> None:
         router = getattr(self, '_bar_provider_router', None)
