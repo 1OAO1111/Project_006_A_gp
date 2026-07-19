@@ -17,6 +17,17 @@ from src.minute_bar_update_service import (
     update_minute_bar_cache,
 )
 
+
+from src.minute_bar_backfill_plan import (
+    build_minute_bar_backfill_plan,
+    make_backfill_job_id,
+)
+from src.minute_bar_backfill_service import (
+    execute_minute_bar_backfill,
+)
+from src.minute_bar_job_store import (
+    MinuteBarJobStore,
+)
 from src.baostock_client import BaoStockClient
 from src.config import (
     SOURCE_ENABLED,
@@ -1513,6 +1524,74 @@ class DataHub:
             end=end,
             fetch_remote=self._fetch_minute_bars_from_router,
             is_trade_day=self._is_trade_day,
+        )
+
+
+    def backfill_minute_bars(
+        self,
+        *,
+        symbols,
+        frequency,
+        start,
+        end,
+        source="auto",
+        adjust=None,
+        job_id=None,
+        max_attempts=3,
+        retry_backoff_seconds=0.0,
+        continue_on_error=True,
+        force=False,
+        dry_run=False,
+    ):
+        """Batch backfill minute bars with breakpoint resume support."""
+        tasks = build_minute_bar_backfill_plan(
+            symbols=symbols,
+            frequency=frequency,
+            start=start,
+            end=end,
+            source=source,
+            adjust=adjust,
+            is_trade_day=self._is_trade_day,
+        )
+
+        if job_id is None:
+            job_id = make_backfill_job_id(
+                symbols=symbols,
+                frequency=frequency,
+                start=start,
+                end=end,
+                source=source,
+                adjust=adjust,
+            )
+
+        job_root = (
+            Path(self.storage.processed_dir) / "minute_bar_jobs"
+        )
+
+        job_store = MinuteBarJobStore(job_root, job_id)
+
+        def run_update(
+            *, symbol, frequency, start, end, source, adjust
+        ):
+            return self._get_minute_bars_v1(
+                symbol=symbol,
+                frequency=frequency,
+                start=start,
+                end=end,
+                source=source,
+                adjust=adjust,
+                force_refresh=force,
+            )
+
+        return execute_minute_bar_backfill(
+            tasks=tasks,
+            job_store=job_store,
+            run_update=run_update,
+            max_attempts=max_attempts,
+            retry_backoff_seconds=retry_backoff_seconds,
+            continue_on_error=continue_on_error,
+            force=force,
+            dry_run=dry_run,
         )
 
     def close_bar_provider_router(self) -> None:
