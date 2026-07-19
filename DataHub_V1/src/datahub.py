@@ -7,6 +7,12 @@ from pathlib import Path
 
 import pandas as pd
 
+from src.minute_bar_session import is_minute_frequency
+from src.minute_bar_update_service import (
+    MinuteBarUpdateResult,
+    update_minute_bar_cache,
+)
+
 from src.baostock_client import BaoStockClient
 from src.config import (
     SOURCE_ENABLED,
@@ -238,6 +244,21 @@ class DataHub:
                 **kwargs,
             )
 
+
+
+
+        normalized_frequency = normalize_freq(freq)
+
+        if is_minute_frequency(normalized_frequency):
+            return self._get_minute_bars_v1(
+                symbol=symbol,
+                frequency=normalized_frequency,
+                start=start,
+                end=end,
+                source=source,
+                adjust=adjust,
+                force_refresh=force_refresh,
+            )
 
         return self._get_bars_legacy(
             symbol=symbol,
@@ -1371,6 +1392,93 @@ class DataHub:
         )
 
         return pd.DataFrame(rows)
+
+
+    def _get_minute_bars_v1(
+        self,
+        *,
+        symbol: str,
+        frequency: str,
+        start: object,
+        end: object,
+        source: str = "auto",
+        adjust: object | None = None,
+        force_refresh: bool = False,
+        refresh_bars: int = 3,
+        now: object | None = None,
+    ) -> pd.DataFrame:
+        """Minute bar Provider -> Cache -> Incremental loop entry."""
+        if now is None:
+            now = pd.Timestamp.now()
+
+        result = update_minute_bar_cache(
+            symbol=symbol,
+            frequency=frequency,
+            start=start,
+            end=end,
+            source=source,
+            adjust=adjust,
+            now=now,
+            force_refresh=force_refresh,
+            refresh_bars=refresh_bars,
+            read_cached=self._read_minute_bar_cache,
+            write_cached=self._write_minute_bar_cache,
+            fetch_remote=self._fetch_minute_bars_from_router,
+            is_trade_day=self._is_trade_day,
+        )
+
+        return result.data
+
+    def _fetch_minute_bars_from_router(
+        self,
+        *,
+        symbol: str,
+        frequency: str,
+        start: object,
+        end: object,
+        source: str,
+        adjust: str,
+    ) -> pd.DataFrame:
+        """Fetch minute bars via BarProviderRouter or legacy routing."""
+        provider_adjust = None if adjust == "none" else adjust
+        if self.bar_provider_router is not None:
+            return self.bar_provider_router.get_bars(
+                symbol=symbol, frequency=frequency,
+                start=start, end=end,
+                source=source, adjust=provider_adjust,
+            )
+        # Fallback to legacy routing for tests without router
+        return self._get_bars_legacy(
+            symbol=symbol, frequency=frequency,
+            start=start, end=end,
+            adjust=provider_adjust, source=source,
+            force_refresh=False, update_latest=False,
+        )
+
+
+    def _is_trade_day(self, day) -> bool:
+        """Must use existing TradeCalendar, not just weekday check."""
+        value = self.trade_calendar.is_trade_day(pd.Timestamp(day))
+        return bool(value)
+
+    def _read_minute_bar_cache(
+        self, key, start: pd.Timestamp, end: pd.Timestamp
+    ) -> pd.DataFrame:
+        return self.storage.read_bars(
+            symbol=key.symbol,
+            freq=key.frequency,
+            source=key.source,
+            adjust=key.adjust,
+            start=start,
+            end=end,
+        )
+
+    def _write_minute_bar_cache(
+        self, key, frame: pd.DataFrame
+    ) -> None:
+        if frame.empty:
+            return
+        self.storage.save_bars(frame)
 
     def close_bar_provider_router(self) -> None:
         router = getattr(self, '_bar_provider_router', None)
