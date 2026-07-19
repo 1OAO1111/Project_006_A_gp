@@ -1,4 +1,4 @@
-# src/datahub.py
+﻿# src/datahub.py
 
 from __future__ import annotations
 
@@ -8,7 +8,52 @@ from pathlib import Path
 import pandas as pd
 
 from src.minute_bar_session import is_minute_frequency
-from pathlib import Path
+
+from src.minute_bar_storage import MinuteBarParquetStore
+
+from src.minute_bar_incremental import make_minute_bar_cache_key
+from src.minute_bar_repair_service import repair_minute_bar_partition
+from src.minute_bar_update_service import (
+    MinuteBarUpdateResult,
+    update_minute_bar_cache,
+)
+
+from src.minute_bar_backfill_plan import (
+    build_minute_bar_backfill_plan,
+    make_backfill_job_id,
+)
+from src.minute_bar_backfill_service import execute_minute_bar_backfill
+from src.minute_bar_job_store import MinuteBarJobStore
+from src.minute_bar_job_admin import (
+    export_minute_bar_job_csv,
+    list_minute_bar_jobs,
+    select_minute_bar_job_tasks,
+    summarize_minute_bar_job,
+)
+
+from src.minute_bar_health import (
+    MinuteBarHealthPolicy,
+    export_minute_bar_health_report_json,
+    format_minute_bar_health_report as format_health_report,
+    run_minute_bar_health_check as build_minute_bar_health_report,
+)
+from src.minute_bar_retry_service import retry_minute_bar_job
+
+from src.minute_bar_storage_audit import (
+    audit_minute_bar_storage,
+    export_minute_bar_storage_audit_csv,
+)
+from src.minute_bar_job_reconcile import (
+    reconcile_minute_bar_job,
+)
+from src.minute_bar_storage_maintenance import (
+    maintain_minute_bar_storage,
+)
+
+from src.minute_bar_dashboard import (
+    MinuteBarJobDashboard,
+)
+
 from src.minute_bar_storage import MinuteBarParquetStore
 from src.minute_bar_incremental import make_minute_bar_cache_key
 from src.minute_bar_repair_service import repair_minute_bar_partition
@@ -1564,9 +1609,7 @@ class DataHub:
                 adjust=adjust,
             )
 
-        job_root = (
-            Path(self.storage.processed_dir) / "minute_bar_jobs"
-        )
+        job_root = self._minute_bar_job_root()
 
         job_store = MinuteBarJobStore(job_root, job_id)
 
@@ -1594,6 +1637,305 @@ class DataHub:
             dry_run=dry_run,
         )
 
+    @property
+    def _minute_bar_job_root(self):
+        return Path(self.storage.processed_dir) / "minute_bar_jobs"
+
+    def _get_minute_bar_job_store(self, job_id):
+        return MinuteBarJobStore(
+            self._minute_bar_job_root(), job_id
+        )
+
+    def list_minute_bar_backfill_jobs(self, *, strict=True):
+        """List all minute-bar backfill jobs."""
+        return list_minute_bar_jobs(
+            self._minute_bar_job_root(), strict=strict
+        )
+
+    def get_minute_bar_backfill_job(self, job_id):
+        """Summarize a single minute-bar backfill job."""
+        job_store = self._get_minute_bar_job_store(job_id)
+        return summarize_minute_bar_job(job_store)
+
+    def get_minute_bar_backfill_tasks(
+        self, job_id, *, statuses=None
+    ):
+        """Select tasks from a job by status."""
+        job_store = self._get_minute_bar_job_store(job_id)
+        return select_minute_bar_job_tasks(
+            job_store, statuses=statuses
+        )
+
+    def retry_minute_bar_backfill_job(
+        self,
+        job_id,
+        *,
+        retry_statuses=("failed",),
+        max_attempts=3,
+        retry_backoff_seconds=0.0,
+        continue_on_error=True,
+        recover_stale_running=True,
+        stale_after_seconds=3600.0,
+        dry_run=False,
+    ):
+        """Retry failed/stale tasks in a minute-bar backfill job."""
+        job_store = self._get_minute_bar_job_store(job_id)
+        if not job_store.state_file.exists():
+            raise FileNotFoundError(
+                f"Minute-bar backfill job does not exist: {job_id}"
+            )
+
+        def run_update(
+            *, symbol, frequency, start, end, source, adjust
+        ):
+            return self._get_minute_bars_v1(
+                symbol=symbol,
+                frequency=frequency,
+                start=start,
+                end=end,
+                source=source,
+                adjust=adjust,
+                force_refresh=True,
+            )
+
+        return retry_minute_bar_job(
+            job_store=job_store,
+            run_update=run_update,
+            retry_statuses=retry_statuses,
+            max_attempts=max_attempts,
+            retry_backoff_seconds=retry_backoff_seconds,
+            continue_on_error=continue_on_error,
+            recover_stale_running=recover_stale_running,
+            stale_after_seconds=stale_after_seconds,
+            dry_run=dry_run,
+        )
+
+    def export_minute_bar_backfill_job(
+        self, job_id, output_file=None
+    ):
+        """Export a minute-bar backfill job audit CSV."""
+        job_store = self._get_minute_bar_job_store(job_id)
+        if not job_store.state_file.exists():
+            raise FileNotFoundError(
+                f"Minute-bar backfill job does not exist: {job_id}"
+            )
+        if output_file is None:
+            output_file = (
+                self._minute_bar_job_root()
+                / "reports"
+                / f"{job_store.job_id}.csv"
+            )
+        return export_minute_bar_job_csv(job_store, output_file)
+
+    @property
+    def _minute_bar_storage_root(self):
+        """Get minute-bar Parquet storage root."""
+        for attr_name in (
+            "root",
+            "base_dir",
+            "storage_dir",
+            "data_dir",
+        ):
+            value = getattr(
+                self.minute_bar_store,
+                attr_name,
+                None,
+            )
+            if value is not None:
+                return Path(value)
+        return (
+            Path(self.storage.processed_dir)
+            / "minute_bars"
+        )
+
+    def audit_minute_bar_storage(
+        self,
+        *,
+        verify_parquet=True,
+        required_columns=(
+            "datetime",
+            "open",
+            "high",
+            "low",
+            "close",
+            "volume",
+        ),
+    ):
+        """Audit all minute-bar Parquet partitions."""
+        from src.minute_bar_storage_audit import (
+            audit_minute_bar_storage as _audit,
+        )
+        return _audit(
+            self._minute_bar_storage_root(),
+            verify_parquet=verify_parquet,
+            required_columns=required_columns,
+        )
+
+    def reconcile_minute_bar_backfill_job(
+        self,
+        job_id,
+        *,
+        repair_job_status=False,
+    ):
+        """Reconcile backfill job status with actual Parquet data."""
+        job_store = self._get_minute_bar_job_store(job_id)
+        if not job_store.state_file.exists():
+            raise FileNotFoundError(
+                f"Minute-bar backfill job does not exist: {job_id}"
+            )
+        return reconcile_minute_bar_job(
+            job_store=job_store,
+            storage_root=self._minute_bar_storage_root(),
+            repair_job_status=repair_job_status,
+        )
+
+    def maintain_minute_bar_storage(
+        self,
+        *,
+        stale_after_seconds=86400.0,
+        dry_run=True,
+        remove_temp_files=True,
+        remove_lock_files=True,
+        quarantine_corrupt=False,
+        quarantine_root=None,
+    ):
+        """Clean up stale temp/lock files and quarantine corrupt Parquet."""
+        audit = self.audit_minute_bar_storage(
+            verify_parquet=True,
+        )
+        return maintain_minute_bar_storage(
+            self._minute_bar_storage_root(),
+            stale_after_seconds=stale_after_seconds,
+            dry_run=dry_run,
+            remove_temp_files=remove_temp_files,
+            remove_lock_files=remove_lock_files,
+            quarantine_corrupt=quarantine_corrupt,
+            quarantine_root=quarantine_root,
+            audit=audit,
+        )
+
+    def export_minute_bar_storage_audit(
+        self,
+        output_file=None,
+        *,
+        verify_parquet=True,
+    ):
+        """Export minute-bar storage audit CSV."""
+        audit = self.audit_minute_bar_storage(
+            verify_parquet=verify_parquet,
+        )
+        if output_file is None:
+            output_file = (
+                self._minute_bar_job_root()
+                / "reports"
+                / "minute_bar_storage_audit.csv"
+            )
+        return export_minute_bar_storage_audit_csv(
+            audit, output_file
+        )
+
+
+    @property
+    def _minute_bar_health_root(self):
+        return Path(self.storage.processed_dir) / "minute_bars"
+
+    def _discover_minute_bar_job_ids(self):
+        """发现分钟线回填作业根目录下的有效作业。"""
+        root = self._minute_bar_job_root()
+        if not root.exists():
+            return ()
+        job_ids = []
+        for path in sorted(root.iterdir()):
+            if not path.is_dir():
+                continue
+            job_id = path.name
+            try:
+                store = self._get_minute_bar_job_store(job_id)
+            except Exception:
+                continue
+            state_file = getattr(store, "state_file", None)
+            if state_file is not None and Path(state_file).is_file():
+                job_ids.append(job_id)
+        return tuple(job_ids)
+
+    def run_minute_bar_health_check(
+        self, *,
+        job_ids=None, include_all_jobs=True,
+        repair_job_status=False,
+        include_maintenance_preview=True,
+        stale_after_seconds=86400.0,
+        verify_parquet=True,
+        fail_on_degraded_partitions=False,
+        fail_on_job_warnings=False,
+        fail_on_maintenance_actions=False,
+        require_at_least_one_partition=False,
+    ):
+        """执行分钟线统一健康检查。默认只读。"""
+        if job_ids is None:
+            effective_job_ids = (
+                self._discover_minute_bar_job_ids()
+                if include_all_jobs else ()
+            )
+        else:
+            effective_job_ids = tuple(dict.fromkeys(
+                str(j).strip() for j in job_ids if str(j).strip()
+            ))
+        policy = MinuteBarHealthPolicy(
+            fail_on_degraded_partitions=fail_on_degraded_partitions,
+            fail_on_job_warnings=fail_on_job_warnings,
+            fail_on_maintenance_actions=fail_on_maintenance_actions,
+            require_at_least_one_partition=require_at_least_one_partition,
+        )
+        return build_minute_bar_health_report(
+            storage_root=self._minute_bar_storage_root(),
+            job_ids=effective_job_ids,
+            job_store_factory=self._get_minute_bar_job_store,
+            policy=policy,
+            repair_job_status=repair_job_status,
+            include_maintenance_preview=include_maintenance_preview,
+            stale_after_seconds=stale_after_seconds,
+            verify_parquet=verify_parquet,
+        )
+
+    def export_minute_bar_health_report(
+        self, output_file=None, *,
+        job_ids=None, include_all_jobs=True,
+        repair_job_status=False,
+        include_maintenance_preview=True,
+        stale_after_seconds=86400.0,
+        verify_parquet=True,
+        fail_on_degraded_partitions=False,
+        fail_on_job_warnings=False,
+        fail_on_maintenance_actions=False,
+        require_at_least_one_partition=False,
+    ):
+        """执行健康检查并导出 JSON 报告。"""
+        report = self.run_minute_bar_health_check(
+            job_ids=job_ids, include_all_jobs=include_all_jobs,
+            repair_job_status=repair_job_status,
+            include_maintenance_preview=include_maintenance_preview,
+            stale_after_seconds=stale_after_seconds,
+            verify_parquet=verify_parquet,
+            fail_on_degraded_partitions=fail_on_degraded_partitions,
+            fail_on_job_warnings=fail_on_job_warnings,
+            fail_on_maintenance_actions=fail_on_maintenance_actions,
+            require_at_least_one_partition=require_at_least_one_partition,
+        )
+        if output_file is None:
+            output_file = (
+                self._minute_bar_job_root()
+                / "reports"
+                / "minute_bar_health_report.json"
+            )
+        return export_minute_bar_health_report_json(report, output_file)
+
+    def format_minute_bar_health_report(
+        self, report=None, **health_check_kwargs
+    ):
+        """返回终端/CI 可读的健康报告文本。"""
+        if report is None:
+            report = self.run_minute_bar_health_check(**health_check_kwargs)
+        return format_health_report(report)
     def close_bar_provider_router(self) -> None:
         router = getattr(self, '_bar_provider_router', None)
         if router is None:
@@ -1622,6 +1964,8 @@ class DataHub:
 
     def __exit__(self, exc_type, exc_value, traceback):
         self.close()
+
+
 
 
 
