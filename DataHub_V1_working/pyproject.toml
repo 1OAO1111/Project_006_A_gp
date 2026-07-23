@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "datahub-v1"
+version = "1.0.2rc1"
+description = "A-share market data access, caching, quality checks and operational tools"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "pandas",
+  "numpy",
+  "pyarrow",
+  "duckdb",
+  "python-dotenv",
+  "requests",
+  "akshare",
+  "baostock",
+  "tushare",
+  "tdxpy==0.2.7",
+  "mootdx==0.11.7",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+datahub-daily-bars = "src.daily_bar_cli:main"
+datahub-run-daily-archive = "scripts.run_daily_archive:main"
+datahub-sync-trading-calendar = "scripts.sync_trading_calendar:main"
+datahub-build-archive-dashboard = "scripts.build_archive_dashboard:main"
+datahub-validate-checkpoint = "scripts.validate_datahub_checkpoint:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*", "scripts*"]
+

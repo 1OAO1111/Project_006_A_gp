@@ -1,0 +1,61 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Runtime databases and generated data
+*.sqlite
+*.sqlite3
+*.db
+*.duckdb
+data/raw/
+data/processed/
+
+# Generated reports
+reports/*.json
+reports/*.csv
+reports/*.md
+
+# Build output
+build/
+dist/
+*.egg-info/
+
+# Runtime data is stored in the sibling ../Data directory.
+data/
+
+# Trading calendar generated files
+config/trading_calendar.backup.*.csv
+config/trading_calendar.sync.lock
+
+# Work directory (temporary scripts)
+work/
+
+# Manual backup artifacts
+config/trading_calendar.manual-backup.csv
+
+# Temp files
+*.tmp
+
+# Lock files
+config/*.lock
+
+# Runtime state
+data/archive_state/

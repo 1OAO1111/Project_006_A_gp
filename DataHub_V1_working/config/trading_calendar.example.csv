@@ -1,0 +1,4 @@
+date,is_trading_day
+2026-01-01,false
+2026-01-04,false
+2026-01-05,true

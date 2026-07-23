@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  test:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install build
+
+      - name: Syntax check (compileall)
+        run: python -m compileall -q src tests scripts
+
+      - name: Run offline tests
+        run: python -m pytest --cache-clear -q -m "not integration and not slow_integration" --tb=short
+
+      - name: Build wheel
+        run: python -m build --wheel --no-isolation
+
+      - name: Check wheel exists
+        run: dir dist\*.whl
+
+  smoke:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install build
+
+      - name: Build wheel
+        run: python -m build --wheel --no-isolation
+
+      - name: Install wheel and smoke test
+        run: |
+          $wheel = Get-ChildItem dist\*.whl | Select-Object -First 1
+          python -m venv .smoke_venv
+          $python = ".\.smoke_venv\Scripts\python.exe"
+          & $python -m pip install --upgrade pip
+          & $python -m pip install $wheel.FullName
+          & ".\.smoke_venv\Scripts\datahub-daily-bars.exe" --help
+          & ".\.smoke_venv\Scripts\datahub-run-daily-archive.exe" --help
+          & ".\.smoke_venv\Scripts\datahub-sync-trading-calendar.exe" --help
+          & ".\.smoke_venv\Scripts\datahub-build-archive-dashboard.exe" --help
+          & ".\.smoke_venv\Scripts\datahub-validate-checkpoint.exe" --help
+
+      - name: Verify no unexpected files
+        run: git diff --exit-code

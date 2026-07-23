@@ -1,0 +1,12 @@
+pandas
+numpy
+pyarrow
+duckdb
+pytest
+python-dotenv
+akshare
+baostock
+tushare
+tdxpy==0.2.7
+mootdx==0.11.7
+requests
